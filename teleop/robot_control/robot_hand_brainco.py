@@ -18,6 +18,42 @@ kTopicbraincoLeftState = "rt/brainco/left/state"
 kTopicbraincoRightCommand = "rt/brainco/right/cmd"
 kTopicbraincoRightState = "rt/brainco/right/state"
 
+# Hand commands are published from the PARENT process, not from the forked control process.
+# A DDS writer used after fork() keeps only the readers it had matched at fork time: the child has no
+# discovery threads, so any reader that starts later (a recorder, a probe, brainco_hand_service after a
+# restart) never receives rt/brainco/*/cmd. The child shares its targets through _cmd_shared instead.
+def _share_hand_targets(shared, left_q_target, right_q_target):
+    with shared.get_lock():
+        shared[0:brainco_Num_Motors] = [float(v) for v in left_q_target[:brainco_Num_Motors]]
+        shared[brainco_Num_Motors:2 * brainco_Num_Motors] = [float(v) for v in right_q_target[:brainco_Num_Motors]]
+        shared[2 * brainco_Num_Motors] += 1.0
+
+
+def _start_parent_publisher(ctrl):
+    def loop():
+        msgs = []
+        for _ in range(2):
+            m = MotorCmds_()
+            m.cmds = [unitree_go_msg_dds__MotorCmd_() for _ in range(brainco_Num_Motors)]
+            for c in m.cmds:
+                c.q, c.dq = 0.0, 1.0
+            msgs.append(m)
+        left_msg, right_msg = msgs
+        last_seq = 0.0
+        while True:
+            with ctrl._cmd_shared.get_lock():
+                v = ctrl._cmd_shared[:]
+            if v[2 * brainco_Num_Motors] != last_seq:   # publish once per control-process step, as before
+                last_seq = v[2 * brainco_Num_Motors]
+                for i in range(brainco_Num_Motors):
+                    left_msg.cmds[i].q = v[i]
+                    right_msg.cmds[i].q = v[brainco_Num_Motors + i]
+                ctrl.LeftHandCmb_publisher.Write(left_msg)
+                ctrl.RightHandCmb_publisher.Write(right_msg)
+            time.sleep(0.5 / ctrl.fps)
+    threading.Thread(target=loop, daemon=True, name="brainco_cmd_publisher").start()
+
+
 class Brainco_Controller_ctrl:
     def __init__(self, left_gripper_trigger_in, left_gripper_squeeze_in, right_gripper_trigger_in, right_gripper_squeeze_in, 
                        dual_hand_data_lock = None, dual_hand_state_array = None, dual_hand_action_array = None, fps = 100.0, Unit_Test = False, simulation_mode = False,
@@ -58,11 +94,13 @@ class Brainco_Controller_ctrl:
             logger_mp.warning("[Brainco_Controller_ctrl] Waiting to subscribe dds...")
         logger_mp.info("[Brainco_Controller_ctrl] Subscribe dds ok.")
 
+        self._cmd_shared = Array('d', 2 * brainco_Num_Motors + 1, lock=True)   # [left 6, right 6, seq]
         hand_control_process = Process(target=self.control_process, args=(left_gripper_trigger_in, left_gripper_squeeze_in, right_gripper_trigger_in, right_gripper_squeeze_in, 
                                                                           self.left_hand_state_array, self.right_hand_state_array, dual_hand_data_lock, dual_hand_state_array, dual_hand_action_array,
                                                                           xr_motion_data_ready_in))
         hand_control_process.daemon = True
         hand_control_process.start()
+        _start_parent_publisher(self)
 
         logger_mp.info("Initialize Brainco_Controller_ctrl OK!\n")
 
@@ -82,16 +120,10 @@ class Brainco_Controller_ctrl:
 
     def ctrl_dual_hand(self, left_q_target, right_q_target):
         """
-        Set current left, right hand motor state target q
+        Set current left, right hand motor state target q.
+        Runs in the forked control process, so it only hands the targets to the parent's publisher thread.
         """
-        for idx, id in enumerate(Brainco_Left_Hand_JointIndex):             
-            self.left_hand_msg.cmds[id].q = left_q_target[idx]
-        for idx, id in enumerate(Brainco_Right_Hand_JointIndex):             
-            self.right_hand_msg.cmds[id].q = right_q_target[idx] 
-
-        self.LeftHandCmb_publisher.Write(self.left_hand_msg)
-        self.RightHandCmb_publisher.Write(self.right_hand_msg)
-        # logger_mp.debug("hand ctrl publish ok.")
+        _share_hand_targets(self._cmd_shared, left_q_target, right_q_target)
     
     def control_process(self, left_gripper_trigger_in, left_gripper_squeeze_in, right_gripper_trigger_in, right_gripper_squeeze_in,
                               left_hand_state_array, right_hand_state_array, dual_hand_data_lock = None, dual_hand_state_array = None, dual_hand_action_array = None,
@@ -209,10 +241,12 @@ class Brainco_Controller_hand:
             logger_mp.warning("[Brainco_Controller_hand] Waiting to subscribe dds...")
         logger_mp.info("[Brainco_Controller_hand] Subscribe dds ok.")
 
+        self._cmd_shared = Array('d', 2 * brainco_Num_Motors + 1, lock=True)   # [left 6, right 6, seq]
         hand_control_process = Process(target=self.control_process, args=(left_hand_array, right_hand_array,  self.left_hand_state_array, self.right_hand_state_array,
                                                                           dual_hand_data_lock, dual_hand_state_array, dual_hand_action_array, xr_motion_data_ready_in))
         hand_control_process.daemon = True
         hand_control_process.start()
+        _start_parent_publisher(self)
 
         logger_mp.info("Initialize Brainco_Controller_hand OK!")
 
@@ -232,16 +266,10 @@ class Brainco_Controller_hand:
 
     def ctrl_dual_hand(self, left_q_target, right_q_target):
         """
-        Set current left, right hand motor state target q
+        Set current left, right hand motor state target q.
+        Runs in the forked control process, so it only hands the targets to the parent's publisher thread.
         """
-        for idx, id in enumerate(Brainco_Left_Hand_JointIndex):             
-            self.left_hand_msg.cmds[id].q = left_q_target[idx]
-        for idx, id in enumerate(Brainco_Right_Hand_JointIndex):             
-            self.right_hand_msg.cmds[id].q = right_q_target[idx] 
-
-        self.LeftHandCmb_publisher.Write(self.left_hand_msg)
-        self.RightHandCmb_publisher.Write(self.right_hand_msg)
-        # logger_mp.debug("hand ctrl publish ok.")
+        _share_hand_targets(self._cmd_shared, left_q_target, right_q_target)
     
     def control_process(self, left_hand_array, right_hand_array, left_hand_state_array, right_hand_state_array,
                               dual_hand_data_lock = None, dual_hand_state_array = None, dual_hand_action_array = None, xr_motion_data_ready_in = None):
