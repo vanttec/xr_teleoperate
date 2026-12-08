@@ -19,7 +19,7 @@ from teleop.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK, H1_2_Arm
 from teleimager.image_client import ImageClient
 from teleop.utils.episode_writer import EpisodeWriter
 from teleop.utils.ipc import IPC_Server
-from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper
+from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper, JoystickLocomotion
 from sshkeyboard import listen_keyboard, stop_listening
 
 # for simulation
@@ -83,11 +83,20 @@ if __name__ == '__main__':
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco'], help='Select end effector controller')
+    parser.add_argument('--hands', type=str, choices=['both', 'left', 'right'], default='both', help='BrainCo: which hands are connected and commanded (the other one is ignored)')
+    parser.add_argument('--swap-right-wrist', action='store_true', help='G1_29: right wrist assembled with pitch/yaw exchanged (motors 27 <-> 28); remap commands and states')
     # network parameters
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
     # mode flags
     parser.add_argument('--motion', action = 'store_true', help = 'Enable motion control mode')
+    # locomotion from the XR controller thumbsticks (--motion --input-mode controller)
+    # defaults match the Unitree remote in Regular mode, measured on our G1 2026-12-07 (g1/tools/remote_speed_probe.py):
+    # remote "full" (stick reads ~0.8) gave 0.34 m/s forward/back and 0.83-0.88 rad/s turning; lateral not measured yet
+    parser.add_argument('--max-vx', type = float, default = 0.4, help = 'max forward/backward speed [m/s] at full left stick')
+    parser.add_argument('--max-vy', type = float, default = 0.3, help = 'max lateral speed [m/s] at full left stick')
+    parser.add_argument('--max-vyaw', type = float, default = 1.0, help = 'max turn rate [rad/s] at full right stick')
+    parser.add_argument('--stick-deadzone', type = float, default = 0.1, help = 'thumbstick deadzone (0-1)')
     parser.add_argument('--headless', action='store_true', help='Enable headless mode (no display)')
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
@@ -158,6 +167,7 @@ if __name__ == '__main__':
         if args.motion:
             if args.input_mode == "controller":
                 loco_wrapper = LocoClientWrapper()
+                joy_loco = JoystickLocomotion(loco_wrapper, args.max_vx, args.max_vy, args.max_vyaw, args.stick_deadzone)
         else:
             motion_switcher = MotionSwitcher()
             status, result = motion_switcher.Enter_Debug_Mode()
@@ -166,7 +176,7 @@ if __name__ == '__main__':
         # arm
         if args.arm == "G1_29":
             arm_ik = G1_29_ArmIK()
-            arm_ctrl = G1_29_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
+            arm_ctrl = G1_29_ArmController(motion_mode=args.motion, simulation_mode=args.sim, swap_right_wrist=args.swap_right_wrist)
         elif args.arm == "G1_23":
             arm_ik = G1_23_ArmIK()
             arm_ctrl = G1_23_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
@@ -226,7 +236,8 @@ if __name__ == '__main__':
             dual_hand_state_array = Array('d', 12, lock = False)   # [output] current left, right hand state(12) data.
             dual_hand_action_array = Array('d', 12, lock = False)  # [output] current left, right hand action(12) data.
             hand_ctrl = Brainco_Controller_hand(left_hand_pos_array, right_hand_pos_array, dual_hand_data_lock, 
-                                                dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready)
+                                                dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready,
+                                                hands=args.hands)
         elif args.ee == "brainco" and args.input_mode == "controller":
             from teleop.robot_control.robot_hand_brainco import Brainco_Controller_ctrl
             left_gripper_trigger_in = Value('d', 10.0, lock=True)  # [input]
@@ -237,7 +248,8 @@ if __name__ == '__main__':
             dual_hand_state_array = Array('d', 12, lock = False)   # [output] current left, right hand state(12) data.
             dual_hand_action_array = Array('d', 12, lock = False)  # [output] current left, right hand action(12) data.
             hand_ctrl = Brainco_Controller_ctrl(left_gripper_trigger_in, left_gripper_squeeze_in, right_gripper_trigger_in, right_gripper_squeeze_in,
-                                                dual_hand_data_lock, dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready)
+                                                dual_hand_data_lock, dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready,
+                                                hands=args.hands)
         else:
             pass
         
@@ -366,13 +378,14 @@ if __name__ == '__main__':
                 if tele_data.right_ctrl_aButton:
                     START = False
                     STOP = True
-                # command robot to enter damping mode. soft emergency stop function
-                if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
-                    loco_wrapper.Damp()
-                # https://github.com/unitreerobotics/xr_teleoperate/issues/135, control, limit velocity to within 0.3
-                loco_wrapper.Move(-tele_data.left_ctrl_thumbstickValue[1] * 0.3,
-                                  -tele_data.left_ctrl_thumbstickValue[0] * 0.3,
-                                  -tele_data.right_ctrl_thumbstickValue[0]* 0.3)
+                # left stick: walk / strafe, right stick x: turn (speeds capped, see --max-v*).
+                # both sticks held down >= 0.5 s: damping mode (soft emergency stop; the robot goes limp) and exit.
+                # https://github.com/unitreerobotics/xr_teleoperate/issues/135
+                if joy_loco.step(tele_data.left_ctrl_thumbstickValue, tele_data.right_ctrl_thumbstickValue,
+                                 tele_data.left_ctrl_thumbstick, tele_data.right_ctrl_thumbstick):
+                    logger_mp.warning("Both thumbsticks held: robot set to DAMP mode, exiting teleop.")
+                    START = False
+                    STOP = True
 
             # get current robot state data.
             current_lr_arm_q  = arm_ctrl.get_current_dual_arm_q()
@@ -412,9 +425,7 @@ if __name__ == '__main__':
                         left_hand_action = [dual_gripper_action_array[0]]
                         right_hand_action = [dual_gripper_action_array[1]]
                         current_body_state = arm_ctrl.get_current_motor_q().tolist()
-                        current_body_action = [-tele_data.left_ctrl_thumbstickValue[1]  * 0.3,
-                                               -tele_data.left_ctrl_thumbstickValue[0]  * 0.3,
-                                               -tele_data.right_ctrl_thumbstickValue[0] * 0.3]
+                        current_body_action = list(joy_loco.cmd) if args.motion else [0.0, 0.0, 0.0]
                 elif (args.ee == "inspire_dfx" or args.ee == "inspire_ftp" or args.ee == "brainco") and args.input_mode == "hand":
                     with dual_hand_data_lock:
                         left_ee_state = dual_hand_state_array[:6]
@@ -430,9 +441,7 @@ if __name__ == '__main__':
                         left_hand_action = dual_hand_action_array[:6]
                         right_hand_action = dual_hand_action_array[-6:]
                         current_body_state = arm_ctrl.get_current_motor_q().tolist()
-                        current_body_action = [-tele_data.left_ctrl_thumbstickValue[1]  * 0.3,
-                                               -tele_data.left_ctrl_thumbstickValue[0]  * 0.3,
-                                               -tele_data.right_ctrl_thumbstickValue[0] * 0.3]
+                        current_body_action = list(joy_loco.cmd) if args.motion else [0.0, 0.0, 0.0]
                 else:
                     left_ee_state = []
                     right_ee_state = []
@@ -548,6 +557,12 @@ if __name__ == '__main__':
         import traceback
         logger_mp.error(traceback.format_exc())
     finally:
+        try:
+            if args.motion and args.input_mode == "controller":
+                joy_loco.stop()
+        except Exception as e:
+            logger_mp.error(f"Failed to stop locomotion: {e}")
+
         try:
             arm_ctrl.ctrl_dual_arm_go_home()
         except Exception as e:

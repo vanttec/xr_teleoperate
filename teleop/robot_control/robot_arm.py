@@ -65,8 +65,14 @@ class DataBuffer:
             self.data = data
 
 class G1_29_ArmController:
-    def __init__(self, motion_mode = False, simulation_mode = False):
+    def __init__(self, motion_mode = False, simulation_mode = False, swap_right_wrist = False):
         logger_mp.info("Initialize G1_29_ArmController...")
+        # Our G1's right wrist is assembled with pitch and yaw exchanged (motors 27 <-> 28, confirmed 2026-12-07).
+        # With swap_right_wrist, states are read and commands written through this map, so the code above
+        # (IK, recording) keeps the standard joint convention.
+        self._phys = {27: 28, 28: 27} if swap_right_wrist else {}
+        if swap_right_wrist:
+            logger_mp.warning("[G1_29_ArmController] right wrist pitch/yaw swapped (motors 27 <-> 28)")
         self.q_target = np.zeros(14)
         self.tauff_target = np.zeros(14)
         self.motion_mode = motion_mode
@@ -112,6 +118,9 @@ class G1_29_ArmController:
         self.msg.mode_machine = self.get_mode_machine()
 
         self.all_motor_q = self.get_current_motor_q()
+        # hold the measured arm pose until the first IK target arrives (upstream starts at zeros, and the arms
+        # snap to the zero pose as soon as the publisher thread starts: instantly in simulation)
+        self.q_target = self.get_current_dual_arm_q()
         logger_mp.debug(f"Current all body motor state q:\n{self.all_motor_q} \n")
         logger_mp.debug(f"Current two arms motor state q:\n{self.get_current_dual_arm_q()}\n")
         logger_mp.info("Lock all joints except two arms...")
@@ -133,7 +142,7 @@ class G1_29_ArmController:
                 else:
                     self.msg.motor_cmd[id].kp = self.kp_high
                     self.msg.motor_cmd[id].kd = self.kd_high
-            self.msg.motor_cmd[id].q  = self.all_motor_q[id]
+            self.msg.motor_cmd[self._phys.get(id.value, id.value)].q  = self.all_motor_q[id]
         logger_mp.info("Lock OK!")
 
         # initialize publish thread
@@ -150,8 +159,9 @@ class G1_29_ArmController:
             if msg is not None:
                 lowstate = G1_29_LowState()
                 for id in range(G1_29_Num_Motors):
-                    lowstate.motor_state[id].q  = msg.motor_state[id].q
-                    lowstate.motor_state[id].dq = msg.motor_state[id].dq
+                    phys = self._phys.get(id, id)
+                    lowstate.motor_state[id].q  = msg.motor_state[phys].q
+                    lowstate.motor_state[id].dq = msg.motor_state[phys].dq
                 self.lowstate_buffer.SetData(lowstate)
             time.sleep(0.002)
 
@@ -179,9 +189,10 @@ class G1_29_ArmController:
                 cliped_arm_q_target = self.clip_arm_q_target(arm_q_target, velocity_limit = self.arm_velocity_limit)
 
             for idx, id in enumerate(G1_29_JointArmIndex):
-                self.msg.motor_cmd[id].q = cliped_arm_q_target[idx]
-                self.msg.motor_cmd[id].dq = 0
-                self.msg.motor_cmd[id].tau = arm_tauff_target[idx]   
+                phys = self._phys.get(id.value, id.value)
+                self.msg.motor_cmd[phys].q = cliped_arm_q_target[idx]
+                self.msg.motor_cmd[phys].dq = 0
+                self.msg.motor_cmd[phys].tau = arm_tauff_target[idx]   
 
             self.msg.crc = self.crc.Crc(self.msg)
             self.lowcmd_publisher.Write(self.msg)

@@ -48,8 +48,10 @@ def _start_parent_publisher(ctrl):
                 for i in range(brainco_Num_Motors):
                     left_msg.cmds[i].q = v[i]
                     right_msg.cmds[i].q = v[brainco_Num_Motors + i]
-                ctrl.LeftHandCmb_publisher.Write(left_msg)
-                ctrl.RightHandCmb_publisher.Write(right_msg)
+                if "left" in ctrl.hands:
+                    ctrl.LeftHandCmb_publisher.Write(left_msg)
+                if "right" in ctrl.hands:
+                    ctrl.RightHandCmb_publisher.Write(right_msg)
             time.sleep(0.5 / ctrl.fps)
     threading.Thread(target=loop, daemon=True, name="brainco_cmd_publisher").start()
 
@@ -57,8 +59,9 @@ def _start_parent_publisher(ctrl):
 class Brainco_Controller_ctrl:
     def __init__(self, left_gripper_trigger_in, left_gripper_squeeze_in, right_gripper_trigger_in, right_gripper_squeeze_in, 
                        dual_hand_data_lock = None, dual_hand_state_array = None, dual_hand_action_array = None, fps = 100.0, Unit_Test = False, simulation_mode = False,
-                       xr_motion_data_ready_in = None):
+                       xr_motion_data_ready_in = None, hands = "both"):
         logger_mp.info("Initialize Brainco_Controller_ctrl...")
+        self.hands = ("left", "right") if hands == "both" else (hands,)
         self.fps = fps
         self.hand_sub_ready = False
         self.Unit_Test = Unit_Test
@@ -105,16 +108,18 @@ class Brainco_Controller_ctrl:
         logger_mp.info("Initialize Brainco_Controller_ctrl OK!\n")
 
     def _subscribe_hand_state(self):
+        # a disabled hand (see `hands`) is neither waited for nor commanded; its state stays 0
         while True:
-            left_hand_msg  = self.LeftHandState_subscriber.Read()
-            right_hand_msg = self.RightHandState_subscriber.Read()
-            if left_hand_msg is not None and right_hand_msg is not None:
-                # Update left hand state
+            left_hand_msg  = self.LeftHandState_subscriber.Read() if "left" in self.hands else None
+            right_hand_msg = self.RightHandState_subscriber.Read() if "right" in self.hands else None
+            if left_hand_msg is not None:
                 for idx, id in enumerate(Brainco_Left_Hand_JointIndex):
                     self.left_hand_state_array[idx] = left_hand_msg.states[id].q
-                # Update right hand state
+            if right_hand_msg is not None:
                 for idx, id in enumerate(Brainco_Right_Hand_JointIndex):
                     self.right_hand_state_array[idx] = right_hand_msg.states[id].q
+            if (left_hand_msg is not None or "left" not in self.hands) and \
+               (right_hand_msg is not None or "right" not in self.hands):
                 self.hand_sub_ready = True
             time.sleep(0.002)
 
@@ -203,8 +208,10 @@ class Brainco_Controller_ctrl:
 
 class Brainco_Controller_hand:
     def __init__(self, left_hand_array, right_hand_array, dual_hand_data_lock = None, dual_hand_state_array = None,
-                       dual_hand_action_array = None, fps = 100.0, Unit_Test = False, simulation_mode = False, xr_motion_data_ready_in = None):
+                       dual_hand_action_array = None, fps = 100.0, Unit_Test = False, simulation_mode = False, xr_motion_data_ready_in = None,
+                       hands = "both"):
         logger_mp.info("Initialize Brainco_Controller_hand...")
+        self.hands = ("left", "right") if hands == "both" else (hands,)
         self.fps = fps
         self.hand_sub_ready = False
         self.Unit_Test = Unit_Test
@@ -251,16 +258,18 @@ class Brainco_Controller_hand:
         logger_mp.info("Initialize Brainco_Controller_hand OK!")
 
     def _subscribe_hand_state(self):
+        # a disabled hand (see `hands`) is neither waited for nor commanded; its state stays 0
         while True:
-            left_hand_msg  = self.LeftHandState_subscriber.Read()
-            right_hand_msg = self.RightHandState_subscriber.Read()
-            if left_hand_msg is not None and right_hand_msg is not None:
-                # Update left hand state
+            left_hand_msg  = self.LeftHandState_subscriber.Read() if "left" in self.hands else None
+            right_hand_msg = self.RightHandState_subscriber.Read() if "right" in self.hands else None
+            if left_hand_msg is not None:
                 for idx, id in enumerate(Brainco_Left_Hand_JointIndex):
                     self.left_hand_state_array[idx] = left_hand_msg.states[id].q
-                # Update right hand state
+            if right_hand_msg is not None:
                 for idx, id in enumerate(Brainco_Right_Hand_JointIndex):
                     self.right_hand_state_array[idx] = right_hand_msg.states[id].q
+            if (left_hand_msg is not None or "left" not in self.hands) and \
+               (right_hand_msg is not None or "right" not in self.hands):
                 self.hand_sub_ready = True
             time.sleep(0.002)
 
