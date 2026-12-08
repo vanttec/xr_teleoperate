@@ -81,6 +81,8 @@ if __name__ == '__main__':
     parser.add_argument('--frequency', type = float, default = 30.0, help = 'control and record \'s frequency')
     parser.add_argument('--input-mode', type=str, choices=['hand', 'controller'], default='hand', help='Select XR device input tracking source')
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
+    parser.add_argument('--xr-mount', type=str, choices=['head', 'neck'], default='head', help='Where the headset is worn. neck: hanging on the chest, below the eyes; wrist targets are shifted by --neck-offset')
+    parser.add_argument('--neck-offset', type=float, nargs=2, default=[0.25, 0.0], metavar=('DOWN', 'FORWARD'), help='[m] how far the headset sits below and in front of the eyes with --xr-mount neck')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco'], help='Select end effector controller')
     parser.add_argument('--hands', type=str, choices=['both', 'left', 'right'], default='both', help='BrainCo: which hands are connected and commanded (the other one is ignored)')
@@ -393,7 +395,15 @@ if __name__ == '__main__':
 
             # solve ik using motor data and wrist pose, then use ik results to control arms.
             time_ik_start = time.time()
-            sol_q, sol_tauff  = arm_ik.solve_ik(tele_data.left_wrist_pose, tele_data.right_wrist_pose, current_lr_arm_q, current_lr_arm_dq)
+            left_wrist_pose, right_wrist_pose = tele_data.left_wrist_pose, tele_data.right_wrist_pose
+            if args.xr_mount == "neck":
+                # wrist poses come relative to the headset (yaw-aligned, robot axes x fwd / z up); a headset hanging on the
+                # chest sits below and in front of the eyes, so the hands would come out that much higher / closer
+                left_wrist_pose, right_wrist_pose = left_wrist_pose.copy(), right_wrist_pose.copy()
+                for pose in (left_wrist_pose, right_wrist_pose):
+                    pose[2, 3] -= args.neck_offset[0]
+                    pose[0, 3] += args.neck_offset[1]
+            sol_q, sol_tauff  = arm_ik.solve_ik(left_wrist_pose, right_wrist_pose, current_lr_arm_q, current_lr_arm_dq)
             time_ik_end = time.time()
             logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
