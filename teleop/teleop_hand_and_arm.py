@@ -19,7 +19,7 @@ from teleop.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK, H1_2_Arm
 from teleimager.image_client import ImageClient
 from teleop.utils.episode_writer import EpisodeWriter
 from teleop.utils.ipc import IPC_Server
-from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper, JoystickLocomotion
+from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper, JoystickLocomotion, RegularModeWatch
 from sshkeyboard import listen_keyboard, stop_listening
 
 # for simulation
@@ -99,6 +99,11 @@ if __name__ == '__main__':
     parser.add_argument('--max-vy', type = float, default = 0.3, help = 'max lateral speed [m/s] at full left stick')
     parser.add_argument('--max-vyaw', type = float, default = 1.0, help = 'max turn rate [rad/s] at full right stick')
     parser.add_argument('--stick-deadzone', type = float, default = 0.1, help = 'thumbstick deadzone (0-1)')
+    # right controller A/B buttons (controller input mode)
+    parser.add_argument('--a-button', type = str, choices = ['quit', 'script'], default = 'quit',
+                        help = "quit: A exits the teleop. script: A = next section, B = repeat, of the voice agent's script "
+                               "(voice/livekit_agent_v1_demo with SCRIPT_FILE); exit with q")
+    parser.add_argument('--script-udp', type = str, default = '127.0.0.1:6790', help = 'HOST:PORT of the voice agent script listener')
     parser.add_argument('--headless', action='store_true', help='Enable headless mode (no display)')
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
@@ -167,6 +172,8 @@ if __name__ == '__main__':
         
         # motion mode (G1: Regular mode R1+X, not Running mode R2+A)
         if args.motion:
+            if not args.sim:
+                RegularModeWatch()   # warns (and keeps warning on changes) if the robot is not in Regular mode
             if args.input_mode == "controller":
                 loco_wrapper = LocoClientWrapper()
                 joy_loco = JoystickLocomotion(loco_wrapper, args.max_vx, args.max_vy, args.max_vyaw, args.stick_deadzone)
@@ -313,6 +320,15 @@ if __name__ == '__main__':
         left_wrist_img = None
         right_wrist_img = None
 
+        # A/B buttons -> voice agent script (--a-button script)
+        script_btn_prev = {"a": False, "b": False}
+        if args.a_button == "script":
+            import socket
+            _host, _port = args.script_udp.rsplit(":", 1)
+            script_addr = (_host, int(_port))
+            script_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            logger_mp.info(f"[script] A = next, B = repeat -> voice agent at {args.script_udp}; exit with q")
+
         # main loop. robot start to follow VR user's motion
         while not STOP:
             start_time = time.time()
@@ -375,9 +391,16 @@ if __name__ == '__main__':
                 xr_motion_data_ready.value = tele_data.motion_data_ready
             
             # high level control
+            if args.input_mode == "controller" and args.a_button == "script":
+                # A / B on press (rising edge): next / repeat section of the voice agent's script
+                for pressed, prev_key, cmd in ((tele_data.right_ctrl_aButton, "a", b"next"), (tele_data.right_ctrl_bButton, "b", b"repeat")):
+                    if pressed and not script_btn_prev[prev_key]:
+                        script_sock.sendto(cmd, script_addr)
+                        logger_mp.info(f"[script] {cmd.decode()} -> {args.script_udp}")
+                    script_btn_prev[prev_key] = pressed
             if args.input_mode == "controller" and args.motion:
                 # quit teleoperate
-                if tele_data.right_ctrl_aButton:
+                if tele_data.right_ctrl_aButton and args.a_button == "quit":
                     START = False
                     STOP = True
                 # left stick: walk / strafe, right stick x: turn (speeds capped, see --max-v*).

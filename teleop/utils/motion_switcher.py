@@ -3,7 +3,11 @@ from unitree_sdk2py.core.channel import ChannelFactoryInitialize
 from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
 # for loco client
 from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
+import threading
 import time
+
+import logging_mp
+logger_mp = logging_mp.get_logger(__name__)
 
 # MotionSwitcher used to switch mode between debug mode and ai mode
 class MotionSwitcher:
@@ -48,6 +52,43 @@ class LocoClientWrapper:
 
     def StopMove(self):
         self.client.StopMove()
+
+# --motion only works while Unitree's controller is running a locomotion state: in debug mode (no motion service) or
+# in ZeroTorque/Damp it ignores rt/arm_sdk and LocoClient, so the arms and legs silently do nothing.
+class RegularModeWatch:
+    BAD_FSM = {0: "ZeroTorque", 1: "Damp"}
+
+    def __init__(self, period=2.0):
+        self.msc = MotionSwitcherClient(); self.msc.SetTimeout(1.0); self.msc.Init()
+        self.loco = LocoClient(); self.loco.SetTimeout(1.0); self.loco.Init()
+        self.period = period
+        self.problem = None
+        threading.Thread(target=self._loop, daemon=True, name="regular_mode_watch").start()
+
+    def check(self):
+        """Return None if the robot can be driven, else a short description of why not."""
+        try:
+            code, data = self.msc.CheckMode()
+            if code == 0 and data is not None and not data.get("name"):
+                return "debug mode (no Unitree motion service): run dev_mode_off.py eth0 ai"
+            code, fsm = self.loco.GetFsmId()
+            if code == 0 and fsm in self.BAD_FSM:
+                return f"FSM {fsm} = {self.BAD_FSM[fsm]}: stand it up in Regular mode (R1+X)"
+        except Exception as e:
+            logger_mp.debug(f"[RegularModeWatch] query failed: {e}")
+        return None
+
+    def _loop(self):
+        while True:
+            problem = self.check()
+            if problem != self.problem:
+                if problem:
+                    logger_mp.warning(f"⚠️  Robot NOT in Regular mode ({problem}). Arms and walking are ignored until it is.")
+                else:
+                    logger_mp.info("✅ Robot in Regular mode: arms and walking active.")
+                self.problem = problem
+            time.sleep(self.period)
+
 
 # Quest thumbsticks -> Unitree locomotion (Regular mode), like the Unitree remote:
 # left stick = forward/back + strafe, right stick x = turn.
