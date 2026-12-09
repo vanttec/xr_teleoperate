@@ -65,8 +65,11 @@ class DataBuffer:
             self.data = data
 
 class G1_29_ArmController:
-    def __init__(self, motion_mode = False, simulation_mode = False, swap_right_wrist = False):
+    def __init__(self, motion_mode = False, simulation_mode = False, swap_right_wrist = False, arm_topic = None):
         logger_mp.info("Initialize G1_29_ArmController...")
+        # arm_topic overrides rt/arm_sdk in motion mode, e.g. rt/arm_sdk_teleop when an upper-body arbiter
+        # (AHR presenter-demo choice_a) owns rt/arm_sdk and blends the teleop arms with its own gestures
+        self.arm_topic = arm_topic or kTopicLowCommand_Motion
         # Our G1's right wrist is assembled with pitch and yaw exchanged (motors 27 <-> 28, confirmed 2026-12-07).
         # With swap_right_wrist, states are read and commands written through this map, so the code above
         # (IK, recording) keeps the standard joint convention.
@@ -93,7 +96,10 @@ class G1_29_ArmController:
         self._gradual_time = None
 
         if self.motion_mode:
-            self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Motion, hg_LowCmd)
+            self.lowcmd_publisher = ChannelPublisher(self.arm_topic, hg_LowCmd)
+            if self.arm_topic != kTopicLowCommand_Motion:
+                logger_mp.warning(f"[G1_29_ArmController] arm commands go to {self.arm_topic}, not rt/arm_sdk: "
+                                  "they only move the robot if an arbiter forwards them")
         else:
             self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Debug, hg_LowCmd)
         self.lowcmd_publisher.Init()

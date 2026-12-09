@@ -87,6 +87,8 @@ if __name__ == '__main__':
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco'], help='Select end effector controller')
     parser.add_argument('--hands', type=str, choices=['both', 'left', 'right'], default='both', help='BrainCo: which hands are connected and commanded (the other one is ignored)')
     parser.add_argument('--swap-right-wrist', action='store_true', help='G1_29: right wrist assembled with pitch/yaw exchanged (motors 27 <-> 28); remap commands and states')
+    parser.add_argument('--arm-topic', type=str, default=None, help='G1_29 with --motion: DDS topic for the arm commands (default rt/arm_sdk). '
+                        'Use rt/arm_sdk_teleop when the AHR presenter-demo choice_a arbiter owns rt/arm_sdk')
     # network parameters
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
@@ -185,7 +187,8 @@ if __name__ == '__main__':
         # arm
         if args.arm == "G1_29":
             arm_ik = G1_29_ArmIK()
-            arm_ctrl = G1_29_ArmController(motion_mode=args.motion, simulation_mode=args.sim, swap_right_wrist=args.swap_right_wrist)
+            arm_ctrl = G1_29_ArmController(motion_mode=args.motion, simulation_mode=args.sim, swap_right_wrist=args.swap_right_wrist,
+                                           arm_topic=args.arm_topic)
         elif args.arm == "G1_23":
             arm_ik = G1_23_ArmIK()
             arm_ctrl = G1_23_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
